@@ -1,0 +1,9 @@
+# Pinned versions verified on NVIDIA A100 (CUDA 13 driver)
+vllm==0.35.0
+transformers==5.25.1
+trl==1.20.0
+accelerate
+datasets
+tensorboard
+pandas
+huggingface_hub[cli]

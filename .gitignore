@@ -1,0 +1,27 @@
+# Secrets & env
+.env
+.env.*
+
+# Virtual environments & Python caches
+.venv/
+.venv-train/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Large model weights, training runs, and generated datasets
+checkpoints/
+runs/
+results/
+archive/
+data/train.jsonl
+data/val.jsonl
+data/train_epoch3.jsonl
+data/glm_sft.jsonl
+data/glm_review/
+
+# OS & editor junk
+.DS_Store
+*.swp
+.idea/
+.vscode/
