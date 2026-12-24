@@ -21,8 +21,9 @@ A **MiniCPM5-2B** checkpoint fine-tuned with just **0.5 epoch (56 steps)** of ve
 
 Built as a concise, same-family teacher for MiniCPM5-1B distillation (cutting 1B student NLL on 2B traces nearly in half from `1.083` → `0.582`).
 
+- **Origin:** Fine-tuned from [`openbmb/MiniCPM5-2B`](https://huggingface.co/openbmb/MiniCPM5-2B) for 0.5 epoch (56 steps) of Dr. GRPO on GSM8K train
 - **Code & full reports:** [Short-CoT on GitHub](https://github.com/MrFearless45/Short-CoT)
-- **Write-up:** *(link your Hugging Face Community Article here once published)*
+- **Article:** *Wait, Let Me Think About That — Actually, Never Mind, I’m Good* *(link once live on Hugging Face Blog)*
 - **Sibling checkpoints:** [`MrFearless45/minicpm5-1b-grpo-epoch3`](https://huggingface.co/MrFearless45/minicpm5-1b-grpo-epoch3) · [`MrFearless45/minicpm5-1b-opd2b-grpo`](https://huggingface.co/MrFearless45/minicpm5-1b-opd2b-grpo)
 
 ## Held-Out Validation Results (300 GSM8K questions × 4 = 1,200 attempts)

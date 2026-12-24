@@ -22,8 +22,9 @@ A **MiniCPM5-1B** checkpoint trained via **same-family On-Policy Distillation (O
 
 This model **broke the 3-epoch pure-GRPO `pass@4` ceiling on GSM8K test** (`92.2%` → **`93.1%`**, unlocking 12 brand-new unseen test questions) while using **16% fewer tokens** than GRPO Epoch 3 (`323` vs. `384`).
 
+- **Origin:** Started from [`MrFearless45/minicpm5-1b-grpo-epoch3`](https://huggingface.co/MrFearless45/minicpm5-1b-grpo-epoch3) (base: [`openbmb/MiniCPM5-1B`](https://huggingface.co/openbmb/MiniCPM5-1B)), coached by GRPO-trimmed [`openbmb/MiniCPM5-2B`](https://huggingface.co/openbmb/MiniCPM5-2B) (`step28`)
 - **Code & full reports:** [Short-CoT on GitHub](https://github.com/MrFearless45/Short-CoT)
-- **Write-up:** *(link your Hugging Face Community Article here once published)*
+- **Article:** *Wait, Let Me Think About That — Actually, Never Mind, I’m Good* *(link once live on Hugging Face Blog)*
 - **Sibling checkpoints:** [`MrFearless45/minicpm5-1b-grpo-epoch3`](https://huggingface.co/MrFearless45/minicpm5-1b-grpo-epoch3) (best `pass@1`: 82.2%) · [`MrFearless45/minicpm5-2b-grpo-step56`](https://huggingface.co/MrFearless45/minicpm5-2b-grpo-step56) (concise 2B: 93.4% val @ 164 tok)
 
 ## Benchmark Results (GSM8K Test Set, 1,319 × 4 = 5,276 attempts)

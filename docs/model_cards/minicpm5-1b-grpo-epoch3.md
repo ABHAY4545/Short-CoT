@@ -19,8 +19,9 @@ library_name: transformers
 
 A **MiniCPM5-1B** checkpoint fine-tuned with 3 epochs of verifiable **Dr. GRPO** to eliminate reasoning overthinking on grade-school math word problems (GSM8K) while **increasing** accuracy.
 
+- **Origin:** Fine-tuned from [`openbmb/MiniCPM5-1B`](https://huggingface.co/openbmb/MiniCPM5-1B) on GSM8K train (7,173 questions)
 - **Code & full reports:** [Short-CoT on GitHub](https://github.com/MrFearless45/Short-CoT)
-- **Write-up:** *(link your Hugging Face Community Article here once published)*
+- **Article:** *Wait, Let Me Think About That — Actually, Never Mind, I’m Good* *(link once live on Hugging Face Blog)*
 - **Sibling checkpoints:** [`MrFearless45/minicpm5-1b-opd2b-grpo`](https://huggingface.co/MrFearless45/minicpm5-1b-opd2b-grpo) (best `pass@4`: 93.1%, 323 tok) · [`MrFearless45/minicpm5-2b-grpo-step56`](https://huggingface.co/MrFearless45/minicpm5-2b-grpo-step56) (concise 2B: 93.4% val @ 164 tok)
 
 ## Benchmark Results (GSM8K Test Set, 1,319 × 4 = 5,276 attempts)
@@ -33,10 +34,11 @@ Evaluated with thinking mode enabled (`enable_thinking=True`), `temperature=0.9`
 | **`minicpm5-1b-grpo-epoch3` (this model)** | **82.2% (+8.1)** | **92.2%** | **1.0%** | **384 (−78%)** | **213** | **75.8%** | **1.2** |
 | `minicpm5-1b-opd2b-grpo` | 80.8% | 93.1% | 0.6% | 323 (−82%) | 183 | 76.1% | 0.7 |
 
-## Training Summary
+## Training Summary & Notes
 - **Algorithm:** Dr. GRPO (`beta=0`, DAPO clip-higher `0.2 / 0.28`, `G=8`, batch `64 × 8`, `lr=1e-6`, TRL + colocated vLLM).
 - **Reward:** Verifiable GSM8K correctness + difficulty-scaled length allowance (`5×–10×` reference); shortness bonus set to `0` in Epoch 3 with a difficulty-weighted hard-question mix and gold-masked progressive hints.
 - **Data:** 7,173 GSM8K train questions (300 held out for validation; GSM8K test set never used during training or selection).
+- **Out-of-domain note (informal):** A small, non-extensive spot-check on non-math prompts showed reasoning remained concise without obvious catastrophic forgetting — missed questions matched the base model's misses, just reached in fewer tokens. Treat as anecdotal rather than a formal benchmark.
 
 ## Quick Usage (Transformers / vLLM)
 

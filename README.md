@@ -2,6 +2,9 @@
 
 Cutting reasoning-token waste in small thinking models (**MiniCPM5-1B** & **MiniCPM5-2B** on GSM8K) using **GRPO**, **Off-Policy SFT**, and **On-Policy Distillation (OPD)**.
 
+- **Article:** [*Wait, Let Me Think About That — Actually, Never Mind, I’m Good*](docs/article.md)
+- **Models on Hugging Face:** [`minicpm5-1b-grpo-epoch3`](https://huggingface.co/MrFearless45/minicpm5-1b-grpo-epoch3) (best `pass@1`: **82.2%**) · [`minicpm5-1b-opd2b-grpo`](https://huggingface.co/MrFearless45/minicpm5-1b-opd2b-grpo) (best `pass@4`: **93.1%**) · [`minicpm5-2b-grpo-step56`](https://huggingface.co/MrFearless45/minicpm5-2b-grpo-step56) (concise 2B: **93.4%** val @ `164` tok)
+
 > **Headline result:**
 > - **MiniCPM5-1B + 3 epochs GRPO:** `74.1%` → **`82.2%`** test accuracy (**+8.1 pts**) while cutting mean reasoning tokens **`1,780` → `384`** (**−78%**).
 > - **MiniCPM5-2B + 0.5 epoch GRPO:** `88.2%` → **`93.4%`** held-out val accuracy (**+5.2 pts**; peak **`94.1%`** at step 15) while cutting tokens **`1,313` → `164`** (**−87.5%**, `0.0%` unfinished).

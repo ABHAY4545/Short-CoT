@@ -1,125 +1,129 @@
-# Short-CoT: Cutting Overthinking in 1B–2B Reasoning Models — Why On-Policy RL Beat Every Distillation Variant (and the One Metric Distillation Won)
+# Wait, Let Me Think About That — Actually, Never Mind, I’m Good
 
-Small reasoning models have an ironic failure mode: **they find the right answer, and then talk themselves out of it.**
+*Cutting 78% of wasted reasoning tokens in a 1B model without killing its sanity checks.*
 
-On GSM8K, `openbmb/MiniCPM5-1B` is **92.9% accurate when it finishes** — yet its overall accuracy is only **74.1%**, because **20.2%** of its attempts loop on *"wait… let me double-check…"* until they hit the 4,096-token ceiling. Over **52.6%** of all tokens it generates are written *after* the correct number has already appeared in its `<think>` block.
+![GSM8K Test Set Leaderboard and Efficiency Trade-off](figures/fig1_pareto_gsm8k_test.png)
 
-In this write-up, I share the full experimental arc of **[Short-CoT](https://github.com/MrFearless45/Short-CoT)**: how 3 epochs of verifiable **GRPO** cut MiniCPM5-1B's reasoning tokens by **78%** while lifting test accuracy from **74.1% → 82.2%**, why **every** distillation variant we tried afterward — from frontier off-policy SFT (GLM-5.3) to same-family **On-Policy Distillation (OPD)** from a GRPO-trimmed MiniCPM5-2B teacher — still failed to beat on-policy GRPO on `pass@1`, and the **one metric where 2B On-Policy Distillation actually broke a 3-epoch RL ceiling (`pass@4`: 92.2% → 93.1%)**.
+If you’ve ever watched a small reasoning model solve a simple grade-school math problem, you’ve probably seen this exact meltdown:
 
-**Released Checkpoints (Hugging Face):**
-- [`MrFearless45/minicpm5-1b-grpo-epoch3`](https://huggingface.co/MrFearless45/minicpm5-1b-grpo-epoch3) — Best overall 1B model (**82.2%** GSM8K test, `384` mean tokens, −78%)
-- [`MrFearless45/minicpm5-1b-opd2b-grpo`](https://huggingface.co/MrFearless45/minicpm5-1b-opd2b-grpo) — Best `pass@4` 1B model (**93.1%** `pass@4`, **80.8%** `pass@1`, `323` mean tokens)
-- [`MrFearless45/minicpm5-2b-grpo-step56`](https://huggingface.co/MrFearless45/minicpm5-2b-grpo-step56) — Concise 2B teacher (**93.4%** held-out val, `164` mean tokens, `0.0%` unfinished)
+It figures out the right answer in 150 tokens. Then it freezes. *"Wait… let me double-check."* *"Actually, let me re-read the problem."* *"Hold on, did I miss something?"* Eleven re-checks later, it hits the 4,096-token limit and scores zero.
 
----
+In my project **[Short-CoT](https://github.com/MrFearless45/Short-CoT)**, I started with `openbmb/MiniCPM5-1B` on GSM8K word problems and saw that exact paradox everywhere. When it actually finished its thought, it was **92.9% accurate**. Yet its overall score was only **74.1%**, because **20.2%** of its attempts timed out — and **two-thirds of those timeouts (714 out of 1,067) had already found the right answer** before spiraling into self-doubt. Over half of all its tokens (**52.6%**) were written *after* the correct number was already sitting on the page. In one trace for the classic James sprints problem (answer: 540), it literally computed **540 eleven times** and still ran out of tokens.
 
-## 1. The Diagnosis: MiniCPM5-1B Knows the Math, It Just Won't Stop
+That led to the real lesson of this entire project: **hesitation is both the bug and the feature.** Too much hesitation traps a tiny model in an infinite loop. Zero hesitation makes it rush and blurt out wrong answers with total confidence. The whole game is finding just enough doubt to stay accurate — and knowing when to stop.
 
-All test numbers below use the **full GSM8K test set (1,319 questions × 4 sampled attempts = 5,276 completions)**, thinking mode on, temperature `0.9`, top-p `0.95`, 4,096-token limit. A 300-question split of GSM8K train (`data/val.jsonl`) was held out for all checkpoint selection and ablations; the test set was only touched once per selected model.
-
-Baseline diagnostics on `openbmb/MiniCPM5-1B`:
-- **Accuracy:** `74.1%` (`pass@4`: `86.0%`), **mean tokens:** `1,780` (median `1,158` = **12.2×** the GSM8K worked solution).
-- **Longer answers are *less* accurate:** `≤500` tokens = `97.9%`; `500–1,000` = `96.0%`; `1,000–2,000` = `90.1%`; `3,000–4,095` = `80.9%`.
-- **67% of unfinished attempts (714 / 1,067) had already found the right answer** before running out of tokens.
-- **Shortcuts failed:** Turning thinking off dropped accuracy to `67.1%` (−7 pts); prompting *"be concise"* was unreliable; an off-the-shelf community distilled GGUF was short but confidently wrong.
+*(One quick note on evaluation: final headline numbers are on the full **1,319-question GSM8K test set**, 4 attempts each. For all intermediate experiments and ablations, I screened on a held-out **300-question validation split** due to limited compute and time, and only sent selected finalists to the full test set.)*
 
 ---
 
-## 2. On-Policy RL (GRPO): −78% Tokens and +8.1 Points Accuracy
+## 1. Teaching a 1B Model When to Stop with GRPO
 
-We trained MiniCPM5-1B using **Dr. GRPO** (`beta = 0`, no per-answer length normalization, DAPO clip-higher `0.2 / 0.28`, `G = 8` rollouts per question, batch `64 × 8`, `lr = 1e-6`) with TRL + colocated vLLM ([`grpo/train_grpo.py`](https://github.com/MrFearless45/Short-CoT/blob/main/grpo/train_grpo.py)).
+The simplest shortcut — just turning thinking mode off — didn’t work. Accuracy dropped straight from `74.1%` to `67.1%`.
 
-Three design details mattered most:
-1. **Difficulty-scaled length allowance ([`core/grpo_reward.py`](https://github.com/MrFearless45/Short-CoT/blob/main/core/grpo_reward.py)):** Wrong or unfinished answers score `0`. Correct answers within an allowance of `(5 + 5(1 − p)) × ref_tokens` (where `p` is the group's pass rate) score `1 + bonus · (1 − tokens/allowance)`, decaying linearly to `0.1` at a per-question stop line `max(10 × ref_tokens, 1,500)`. Correctness always beats brevity.
-2. **Per-question vLLM stop lines:** We patched vLLM so each prompt stops at its own question's stop line rather than wasting rollouts to 4,096 tokens.
-3. **Turning off the shortness bonus in Epoch 3 (`--bonus 0`) + leak-free hints ([`core/hints.py`](https://github.com/MrFearless45/Short-CoT/blob/main/core/hints.py)):** Epochs 1–2 compressed tokens from `1,780 → 284` (`79.7%` acc) but slightly hurt easy questions. In Epoch 3, setting `--bonus 0`, mixing harder questions with easy replay, and masking any hint step containing the gold number lifted test accuracy to **82.2%** (`384` mean tokens).
+So instead, I used **GRPO** (Group Relative Policy Optimization), an approachable reinforcement learning method that doesn’t need a separate critic or reward model. The idea is dead simple: give the model **8 tries** at the same math problem, check which ones got the right answer, and gently nudge it toward the crisp winning attempts.
 
-![GSM8K Test Set Pareto Frontier](figures/fig1_pareto_gsm8k_test.png)
+The reward rule ([`core/grpo_reward.py`](https://github.com/MrFearless45/Short-CoT/blob/main/core/grpo_reward.py)) stayed grounded in common sense:
+- Wrong or unfinished? **0.**
+- Right within a generous length budget (`5×` to `10×` the human worked solution, scaling up when a question is hard)? **1**, plus a tiny speed bonus in the early epochs for finishing well inside the budget.
+- Right, but rambling past the budget? Gradually less reward down to `0.1` — so **being right and slow always beats being wrong and fast.**
 
-| Stage | Model (GSM8K test, 1,319 × 4) | pass@1 | pass@4 | 0/4 unsolvable | Mean tok | Unfin | ≤5× ref |
-|---|---|---|---|---|---|---|---|
-| 1. Baseline | MiniCPM5-1B (thinking on) | 74.1% | 86.0% | 185 | 1,780 | 20.2% | 19.4% |
-| 2. GRPO | Step 50 (pilot) | 78.4% | 92.3% | 102 | 502 | 1.6% | 66.2% |
-| 2. GRPO | Epoch 1 (step 112) | 79.7% | 92.3% | 102 | 393 | 0.9% | 73.4% |
-| 2. GRPO | Epoch 2 (step 224) | 79.7% | 92.3% | 101 | 284 | 0.6% | 76.8% |
-| 2. GRPO | **Epoch 3 (step 52, `--bonus 0`)** | **82.2%** | 92.2% | 103 | 384 | 1.0% | 75.8% |
-| 3. Self-Distill | Epoch 3 + self-distillation SFT | 81.2% | — | — | 311 | — | — |
-| 4. External SFT | GLM-5.3 off-policy SFT | 58.1% | — | — | 262 | — | — |
-| 4. External + RL | GLM-5.3 SFT + 2 rounds GRPO | 70.7% | — | — | 277 | — | — |
-| 5. Same-Family | **2B OPD (`step28`) + 0.5 ep GRPO** | 80.8% | **93.1%** | **91 (−12)** | **323** | **0.6%** | **76.1%** |
+I ran this for **three epochs** ([`grpo/train_grpo.py`](https://github.com/MrFearless45/Short-CoT/blob/main/grpo/train_grpo.py)):
+- **Epoch 1 (112 steps):** The big cleanup. Mean length collapsed from `1,780 → 393` tokens (`−78%`), hesitations dropped from `6.2 → 0.8` per answer, and accuracy climbed to `79.7%`.
+- **Epoch 2 (224 steps):** Added progressive **hints** ([`core/hints.py`](https://github.com/MrFearless45/Short-CoT/blob/main/core/hints.py)) on problems the model kept missing. Mean length fell even further to `284` tokens (`−84%`), accuracy held steady at `79.7%`.
+- **Epoch 3 (52 steps):** Noticed the model was rushing slightly on easy questions, so I **turned the extra shortness bonus off (`--bonus 0`)**, made the hints leak-free (never showing a step with the final answer), and focused on a mix of harder problems with easy replay. Accuracy jumped to **`82.2%` (+8.1 pts over base)** at **`384` mean tokens (`−78%`)**.
+
+Here’s the detail that stuck with me most: across all three epochs, raw token reduction hovered around the same `~78%`. What kept climbing steadily was **how many problems the model solved correctly inside the 5× reference budget** — going from just **`19.4%`** at the start to **`73.4%` → `76.8%` → `75.8%`** (a **+56.4-point jump**).
+
+Still, Epoch 3 wasn’t perfect. On the hardest problems, it still occasionally "blabbered": answers under 300 tokens were **92% accurate**, while answers that stretched past 2,000 tokens crashed to **17%**.
 
 ---
 
-## 3. Why External Distillation Collapsed — and Testing Every Fix with MiniCPM5-2B
+## 2. *No Thoughts, Head Empty, 100% Confident* — The GLM-5.3 Collapse
 
-In Stage 4, off-policy SFT from **GLM-5.3** (the lowest-NLL external teacher we tested: student NLL `0.86` vs. Kimi `1.96` and DeepSeek `2.64`) **collapsed 1B from 82.2% → 58.1%** — and even two full rounds of GRPO repair only recovered it to `70.7%`.
+Because hard problems were still spiraling into long wrong traces, I tried **off-policy distillation** next: have a much stronger model (**GLM-5.3**) write clean, short solutions, and fine-tune our Epoch 3 model to mimic them.
 
-A natural objection is that GLM-5.3 failed for *avoidable* reasons:
-1. **Cross-family mismatch** (different tokenizer, phrasing, and step granularity).
-2. **Zero hesitations** (a frontier model doesn't need to double-check arithmetic; a 1B model copying that style becomes short and confidently wrong).
-3. **Off-policy SFT** instead of **On-Policy Distillation (OPD)**.
+Out of the external teachers we tested (DeepSeek, Kimi, GLM-5.3), GLM-5.3 was the closest match to MiniCPM5-1B’s style — measured by **NLL** (Negative Log-Likelihood, basically how surprised the student is by the teacher’s wording: `0.86` for GLM-5.3 vs. `1.96` for Kimi and `2.64` for DeepSeek). Even so, it **completely backfired**.
 
-To test every one of those hypotheses cleanly, we turned to **`openbmb/MiniCPM5-2B`**: exact same pretraining family and exact same `130,560`-token vocabulary as MiniCPM5-1B.
+Fine-tuning on GLM-5.3’s traces dropped accuracy on the full test set from **`82.2% → 58.1%` (−24.1 points)** at `262` tokens. Even **two full rounds of GRPO repair** afterward only dragged it back to **`70.7%`** — still worse than the rambling base model we started with. *(For comparison, fine-tuning Epoch 3 on its own cleanest answers — self-distillation — only slipped slightly to `81.2%`, still short of Epoch 3.)*
 
-### Step 3a: First, Make MiniCPM5-2B Concise with GRPO
-Base MiniCPM5-2B gets **88.2%** on held-out `val` (`89.4%` test), but rambles for **1,313 mean tokens** (`9.4%` unfinished). Crucially, our concise `epoch3` 1B student had an NLL of **`1.083`** on base 2B traces — *worse* than GLM-5.3 (`0.86`), because `epoch3` 1B no longer rambles!
-
-Running our exact same GRPO recipe on MiniCPM5-2B (just **0.5 epoch = 56 steps** on 1× A100-80GB) produced a dramatic curve:
-- **Peak accuracy at step 15:** **94.1%** (+5.9 pts over base 2B) at `508` tokens (`20.3%` explicit verification checks).
-- **Length-matched at step 20:** **93.9%** at `350` tokens (`2.29×` median ref — matching 1B `epoch3`'s `337` tokens).
-- **Ultra-concise at step 56:** **93.4%** at **`164` tokens** (`1.27×` median ref, **`0.0%` unfinished**), cutting 1B student NLL nearly in half (**`1.083` → `0.582`**).
-
-![MiniCPM5-2B GRPO Curve and Teacher NLL](figures/fig2_2b_compression_and_nll.png)
-
-### Step 3b: Controlled 2×2 Matrix — Off-Policy SFT vs. On-Policy Distillation (OPD)
-With a same-family, `0.582`-NLL, `93.4%`-accurate teacher (`2B step56`), we ran a complete **2×2 factorial experiment** starting from `student_epoch3` (`88.7%` on held-out `val`) using [`distill_2b/run_2x2.sh`](https://github.com/MrFearless45/Short-CoT/blob/main/distill_2b/run_2x2.sh) and TRL's `DistillationTrainer` (`beta = 1.0`, full-vocabulary reverse-KL on live vLLM rollouts, [`distill_2b/train_opd.py`](https://github.com/MrFearless45/Short-CoT/blob/main/distill_2b/train_opd.py)). For OPD, we filtered `data/train.jsonl` to the **6,647 / 7,173 (92.7%)** questions where 2B got `≥3/4` plain attempts correct so teacher logprobs were ~98–99% reliable.
-
-The 2×2 symmetry on held-out `val` (300 × 4) was striking:
-- **Ending on Off-Policy SFT:** `75.9%` (`Off` only) and `76.0%` (`On → Off`).
-- **Ending on On-Policy OPD:** `82.2%` (`On` only) and `82.0%` (`Off → On`).
-
-**On-Policy Distillation decisively beat Off-Policy SFT by +6.2 points**, completely independent of order: OPD repaired the −6.3 pt SFT drop (`75.9% → 82.0%`), and SFT right after OPD immediately re-inflicted it (`82.2% → 76.0%`).
-
-### Step 3c: Testing the Entire Teacher-Verbosity Spectrum
-Why did even On-Policy OPD (`82.2%`) still sit below `student_epoch3` (`88.7%`)? One hypothesis was that `2B step56` (`164` tokens) compressed 1B past a 1B model's minimum thinking budget. So we swept OPD across **four** 2B teacher lengths (`164`, `217`, `508`, and `1,313` tokens):
-
-![2x2 Matrix and Teacher Verbosity Spectrum](figures/fig3_distill_2x2_and_spectrum.png)
-
-| Teacher (2B `val` tok) | Student OPD `val` acc | pass@4 | Student tok | Unfin | Acc when finished |
-|---|---|---|---|---|---|
-| `step56` (164 tok) | 82.2% | 94.7% | 150 | 0.2% | 82.4% |
-| `step28` (217 tok) | 84.8% | **96.3%** | 203 | 0.2% | 85.0% |
-| `step15` (508 tok) | 84.7% | 95.7% | 499 | 1.8% | 86.3% |
-| `base 2B` (1,313 tok) | 86.7% | 96.0% | 870 | 3.7% | **90.0%** |
-| **`step28` OPD + 0.5 ep GRPO (`--bonus 0`)** | **87.4%** | **97.0%** | **282** | **0.6%** | **87.9%** |
-| *(baseline)* `student_epoch3` | **88.7%** | 97.0% | 337 | 0.3% | 89.0% |
-
-**The mechanism became crystal clear:**
-- Pure distillation (even on-policy, full-vocabulary reverse-KL from a same-family 94% teacher) has **no verifiable `1/0` correctness reward**.
-- `student_epoch3` was sharpened by 3 epochs of `1/0` GRPO reward; pure reverse-KL softens that policy toward 2B's soft distribution — keeping `pass@4` huge (`95.7–96.3%`) while dropping `pass@1` by 2–4 points.
-- Putting just **0.5 epoch (56 steps) of `--bonus 0` GRPO** back on top of `step28` OPD immediately sharpened it from `84.8% → 87.4%` on `val` (`97.0%` `pass@4`, `282` tokens).
+In hindsight — and this is purely my opinion, **not something I tested** — I think I see what went wrong. Grade-school math is effortless for a frontier model like GLM-5.3, so it solves problems cleanly in one shot with almost zero hesitation. When a tiny 1B model mimics those ultra-clean traces, it drops its habit of double-checking intermediate values. I can’t prove it without running the test, but I’ve always wondered: if those GLM traces had deliberately included a few sanity checks and step-by-step recaps, would the drop have been a manageable 5–10 points instead of a 24-point cliff?
 
 ---
 
-## 4. The One Metric Distillation Actually Won: Breaking the 3-Epoch `pass@4` Ceiling
+## 3. Asking Its Big Brother: MiniCPM5-2B Responded Even Faster
 
-When we evaluated `step28 OPD + 0.5 ep GRPO` (`MrFearless45/minicpm5-1b-opd2b-grpo`) on the **full 1,319 × 4 GSM8K test set**, we found an unexpected win.
+Instead of guessing with another alien frontier model, I went one size up in the **exact same family**: `openbmb/MiniCPM5-2B`. Same pretraining style, same tokenizer, smarter at math.
 
-Across **all three epochs of pure on-policy GRPO** (step 50, epoch 1, epoch 2, epoch 3), `pass@4` **never budged past `92.2–92.3%`** — `101–103` test questions remained permanently unsolvable (`0/4` correct). That's the classic on-policy RL ceiling: GRPO can sharpen what the base model already stumbles onto, but struggles to unlock problems outside its support.
+There was just one funny catch: **base 2B also overthought.** On the held-out validation set, it scored `88.2%` while burning **`1,313` mean tokens** (`9.4%` unfinished). Even more surprising, our concise 1B student was actually *more* surprised by base 2B (`1.08` NLL) than by GLM-5.3 (`0.86`) — because the student had already learned not to ramble, while base 2B still did!
 
-**2B On-Policy Distillation + 0.5 ep GRPO broke that ceiling:**
-- **`pass@4` jumped from `92.2%` → `93.1%` (+0.9 pts)**, cutting unsolvable `0/4` test questions from **`103` → `91` (12 brand-new unseen test questions unlocked)**.
-- It also beat Epoch 3 on **mean tokens** (`323` vs. `384`, **−16%**), **unfinished rate** (`0.6%` vs. `1.0%`), and **correct within `≤5×` reference** (`76.1%` vs. `75.8%`), while landing +10.1 points above GLM-5.3+GRPO (`80.8%` vs. `70.7%`).
+So I ran the exact same GRPO recipe on MiniCPM5-2B for just **half an epoch (56 steps)**. And it took off *way* faster than the 1B model:
 
-![Breaking the 3-Epoch pass@4 Ceiling](figures/fig4_pass4_breakthrough.png)
+![MiniCPM5-2B GRPO Curve and Teacher-Student NLL](figures/fig2_2b_compression_and_nll.png)
+
+- **Step 15:** Peaked at **`94.1%`** accuracy (`+5.9 pts` over base 2B), `508` tokens, and `72.6%` correct within 5×.
+- **Step 20:** `93.9%` accuracy at `350` tokens (`84.8%` within 5×).
+- **Step 56 (just half an epoch!):** **`93.4%`** accuracy, **`164` mean tokens (`−87.5%`)**, **`0.0%` unfinished**, and **`92.0%` correct within 5× reference — a massive +66.8-point jump in half an epoch!**
+
+Better yet, trimming 2B cut our 1B student’s NLL nearly in half: **`1.08 → 0.58`** (well below GLM-5.3’s `0.86`). Turns out same-family alone wasn’t enough — the teacher had to speak the same *concise* dialect too.
 
 ---
 
-## 5. Practical Takeaways
+## 4. Off-Policy vs. On-Policy Distillation: 9 Mini-Experiments
 
-1. **Verifiable on-policy GRPO is the strongest tool for `pass@1` efficiency on small reasoning models:** It took MiniCPM5-1B from `74.1%` (`1,780` tok) → **`82.2%` (`384` tok)** and MiniCPM5-2B from `88.2%` (`1,313` tok) → **`94.1%` (`508` tok) / `93.4%` (`164` tok)** with zero external teachers.
-2. **If you distill, use On-Policy Distillation — never raw Off-Policy SFT on an RL-tuned student:** Same-family OPD beat SFT by **+6.2 pts** (`82.2%` vs. `75.9%`), completely order-invariant.
-3. **Same-family alone isn't enough for low NLL:** Base MiniCPM5-2B had *higher* student NLL (`1.083`) than GLM-5.3 (`0.86`) because the student had already stopped rambling. Trimming the teacher first cut NLL in half (`0.582`).
-4. **Distillation + RL is complementary:** Pure distillation softens `pass@1`, while pure on-policy RL hits a `pass@k` support ceiling. Combining **same-family OPD → short `--bonus 0` GRPO** broke the 3-epoch `pass@4` ceiling (`92.2% → 93.1%`) at lower token cost.
+With a concise, low-NLL, `93.4%`-accurate 2B teacher ready, I ran **9 mini-experiments** starting from our Epoch 3 1B model (`88.7%` val, `337` mean tokens) to answer two questions: *should the student copy the teacher’s text (**off-policy**) or write its own answers while getting live token-by-token feedback (**on-policy distillation / OPD**)?* — and *how much compression is too much?*
 
-All code, unit tests, and full stage reports are open-source in **[Short-CoT](https://github.com/MrFearless45/Short-CoT)**.
+![2x2 Distillation Matrix and Teacher Length Spectrum](figures/fig3_distill_2x2_and_spectrum.png)
+
+### Part A — The 2×2 Showdown (using `2B step 56` as teacher)
+1. **Off-Policy SFT (`exp1`):** Memorized clean `step 56` traces → dropped **−12.8 pts** (`75.9%`, `140` tok).
+2. **On-Policy OPD (`exp2`):** 1B wrote its own answers, 2B coached every token → **`82.2%`** (`150` tok). Only dropped half as much (**+6.3 pts over SFT**).
+3. **Off-Policy → On-Policy (`exp3`):** Followed SFT with OPD → **recovered +6.1 pts** right back to **`82.0%`** (`153` tok).
+4. **On-Policy → Off-Policy (`exp4`):** Followed OPD with SFT → **immediately crashed −6.2 pts** right back to **`76.0%`** (`152` tok).
+
+The verdict from those first four runs couldn’t have been clearer: **off-policy SFT consistently hurt**, whether it ran first or last (just like GLM-5.3). On-policy coaching was clearly the better way to transfer knowledge, so every experiment after this stayed on-policy.
+
+### Part B — Wait, Did We Compress the Teacher Too Hard?
+In all four experiments above, 1B shrank from `337` down to `~140–153` tokens. Because the `step 56` 2B model is smarter and faster at arithmetic, it barely hesitated — and seemed to be dragging 1B past its own comfort zone. So I tested **both ends** of the 2B compression curve, plus the peak-accuracy middle point:
+
+5. **OPD from `2B step 28` (217 tok):** Stepped accuracy up to **`84.8%`** (`96.3%` `pass@4`, `203` tok, `82.9%` ≤5×).
+6. **OPD from uncompressed `base 2B` (1,313 tok):** Our hunch was right — highest pure-OPD accuracy of the bunch at **`86.7%`** (`90.0%` when finished!). The catch? Mean tokens blew back up nearly **3× to `870` tokens** (`3.7%` timeouts).
+7. **OPD from `2B step 15` (508 tok, peak 2B acc `94.1%`):** The logical middle ground — yet it gave **no accuracy gain** over `step 28` (`84.7%` vs. `84.8%`) while more than doubling tokens (`203 → 499`).
+
+### Part C — Bringing GRPO Back
+At that point, pure OPD clearly wasn’t going to beat `88.7%` on its own — without a right/wrong correctness reward, matching a teacher’s soft probabilities softens `pass@1`. So I gave up on pure OPD and ran **GRPO back on top** with `--bonus 0` (no extra reward for shrinking under 5×):
+
+8. **`exp5` (`step 28` OPD) + 56 steps GRPO (`exp9`):** Climbed right back up to **`87.4%` val** (`97.0%` `pass@4`, `282` tok, `83.2%` ≤5×) — just 1.3 pts shy of Epoch 3 while 16% shorter.
+9. **`exp9` + 25 steps of Epoch-3-style hard-question mix (`exp10`):** Unlike the first time we ran Epoch 3, the hard-question copy didn’t click here — `pass@4` edged up to `97.3%`, but `pass@1` slipped back to `86.7%`.
+
+### The Plot Twist on the Full Test Set
+I sent `exp9` (`step 28` OPD + 0.5 ep GRPO) — published as [`MrFearless45/minicpm5-1b-opd2b-grpo`](https://huggingface.co/MrFearless45/minicpm5-1b-opd2b-grpo) — to the full **1,319 × 4 GSM8K test set**:
+- **`pass@1`:** `80.8%` (still 1.4 pts behind Epoch 3’s `82.2%`, though **+10.1 pts** ahead of GLM-5.3 + GRPO’s `70.7%`)
+- **Mean tokens:** **`323`** (16% shorter than Epoch 3’s `384`, `0.6%` unfinished)
+- **`pass@4`:** **`93.1%`!**
+
+![Breaking the 3-Epoch GRPO pass@4 Ceiling](figures/fig4_pass4_breakthrough.png)
+
+For **three straight epochs of pure GRPO**, `pass@4` had hit a brick wall at **`92.2–92.3%`** (`101–103` test questions stuck at `0/4`). Coaching 1B with its big brother via OPD and then polishing with GRPO finally **cracked that ceiling — unlocking 12 brand-new unseen test questions (`103 → 91` unsolvable)**.
+
+---
+
+## Aftermath: Did It Forget Everything Else?
+
+A classic worry with fine-tuning a small model purely on math is **catastrophic forgetting** — it gets great at GSM8K and quietly forgets how to answer everything else.
+
+I did a quick, informal spot-check on questions outside math *(not an extensive benchmark, so take this with a pinch of salt!)*. What stood out was reassuring: **answer quality didn’t appear to degrade — the reasoning just got shorter.** Even more telling, the non-math questions the GRPO model got wrong were **the exact same ones the base model got wrong too**; it simply spent far fewer tokens (~78% less) getting to the same answer instead of rambling in circles.
+
+My hunch is that this comes down to how GRPO works: unlike SFT, where the model is forced to overwrite its style by copying external text, GRPO only reinforces things from **its own attempts** — so it seems much gentler on knowledge outside the training set.
+
+---
+
+## Wrapping Up: If You’re Just Getting Into RL
+
+1. **You don’t need a giant teacher to fix overthinking.** Simple on-policy GRPO turned a `74.1%` rambling 1B model into an **`82.2%`** crisp one (`−78%` tokens), and pushed 2B to **`+66.8` points within 5×** in half an epoch.
+2. **Don’t let an RL-tuned small model blindly copy a bigger model’s text.** Off-policy SFT hurt every single time we ran it — whether the teacher was GLM-5.3 (`−24.1` pts) or same-family MiniCPM5-2B (`−12.8` pts and `−6.2` pts).
+3. **Pure RL sharpens; distillation widens.** GRPO still wins on single-try accuracy (`82.2%` vs. `80.8%`), while same-family **OPD + GRPO** widened what the model could solve across 4 tries (`92.2% → 93.1%`).
+
+All code, training configs, and full reports live in **[Short-CoT on GitHub](https://github.com/MrFearless45/Short-CoT)**, and all three models are on Hugging Face:
+- [`MrFearless45/minicpm5-1b-grpo-epoch3`](https://huggingface.co/MrFearless45/minicpm5-1b-grpo-epoch3) — Best `pass@1` (**82.2%** test, `384` tok)
+- [`MrFearless45/minicpm5-1b-opd2b-grpo`](https://huggingface.co/MrFearless45/minicpm5-1b-opd2b-grpo) — Best `pass@4` (**93.1%** test, `80.8%` `pass@1`, `323` tok)
+- [`MrFearless45/minicpm5-2b-grpo-step56`](https://huggingface.co/MrFearless45/minicpm5-2b-grpo-step56) — Concise 2B (**93.4%** val, `164` tok, `0.0%` unfinished)
