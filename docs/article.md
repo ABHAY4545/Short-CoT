@@ -8,7 +8,7 @@ If you’ve ever watched a small reasoning model solve a simple grade-school mat
 
 It figures out the right answer in 150 tokens. Then it freezes. *"Wait… let me double-check."* *"Actually, let me re-read the problem."* *"Hold on, did I miss something?"* Eleven re-checks later, it hits the 4,096-token limit and scores zero.
 
-In my project **[Short-CoT](https://github.com/MrFearless45/Short-CoT)**, I started with `openbmb/MiniCPM5-1B` on GSM8K word problems and saw that exact paradox everywhere. When it actually finished its thought, it was **92.9% accurate**. Yet its overall score was only **74.1%**, because **20.2%** of its attempts timed out — and **two-thirds of those timeouts (714 out of 1,067) had already found the right answer** before spiraling into self-doubt. Over half of all its tokens (**52.6%**) were written *after* the correct number was already sitting on the page. In one trace for the classic James sprints problem (answer: 540), it literally computed **540 eleven times** and still ran out of tokens.
+In my project **[Short-CoT](https://github.com/ABHAY4545/Short-CoT)**, I started with `openbmb/MiniCPM5-1B` on GSM8K word problems and saw that exact paradox everywhere. When it actually finished its thought, it was **92.9% accurate**. Yet its overall score was only **74.1%**, because **20.2%** of its attempts timed out — and **two-thirds of those timeouts (714 out of 1,067) had already found the right answer** before spiraling into self-doubt. Over half of all its tokens (**52.6%**) were written *after* the correct number was already sitting on the page. In one trace for the classic James sprints problem (answer: 540), it literally computed **540 eleven times** and still ran out of tokens.
 
 That led to the real lesson of this entire project: **hesitation is both the bug and the feature.** Too much hesitation traps a tiny model in an infinite loop. Zero hesitation makes it rush and blurt out wrong answers with total confidence. The whole game is finding just enough doubt to stay accurate — and knowing when to stop.
 
@@ -22,14 +22,14 @@ The simplest shortcut — just turning thinking mode off — didn’t work. Accu
 
 So instead, I used **GRPO** (Group Relative Policy Optimization), an approachable reinforcement learning method that doesn’t need a separate critic or reward model. The idea is dead simple: give the model **8 tries** at the same math problem, check which ones got the right answer, and gently nudge it toward the crisp winning attempts.
 
-The reward rule ([`core/grpo_reward.py`](https://github.com/MrFearless45/Short-CoT/blob/main/core/grpo_reward.py)) stayed grounded in common sense:
+The reward rule ([`core/grpo_reward.py`](https://github.com/ABHAY4545/Short-CoT/blob/main/core/grpo_reward.py)) stayed grounded in common sense:
 - Wrong or unfinished? **0.**
 - Right within a generous length budget (`5×` to `10×` the human worked solution, scaling up when a question is hard)? **1**, plus a tiny speed bonus in the early epochs for finishing well inside the budget.
 - Right, but rambling past the budget? Gradually less reward down to `0.1` — so **being right and slow always beats being wrong and fast.**
 
-I ran this for **three epochs** ([`grpo/train_grpo.py`](https://github.com/MrFearless45/Short-CoT/blob/main/grpo/train_grpo.py)):
+I ran this for **three epochs** ([`grpo/train_grpo.py`](https://github.com/ABHAY4545/Short-CoT/blob/main/grpo/train_grpo.py)):
 - **Epoch 1 (112 steps):** The big cleanup. Mean length collapsed from `1,780 → 393` tokens (`−78%`), hesitations dropped from `6.2 → 0.8` per answer, and accuracy climbed to `79.7%`.
-- **Epoch 2 (224 steps):** Added progressive **hints** ([`core/hints.py`](https://github.com/MrFearless45/Short-CoT/blob/main/core/hints.py)) on problems the model kept missing. Mean length fell even further to `284` tokens (`−84%`), accuracy held steady at `79.7%`.
+- **Epoch 2 (224 steps):** Added progressive **hints** ([`core/hints.py`](https://github.com/ABHAY4545/Short-CoT/blob/main/core/hints.py)) on problems the model kept missing. Mean length fell even further to `284` tokens (`−84%`), accuracy held steady at `79.7%`.
 - **Epoch 3 (52 steps):** Noticed the model was rushing slightly on easy questions, so I **turned the extra shortness bonus off (`--bonus 0`)**, made the hints leak-free (never showing a step with the final answer), and focused on a mix of harder problems with easy replay. Accuracy jumped to **`82.2%` (+8.1 pts over base)** at **`384` mean tokens (`−78%`)**.
 
 Here’s the detail that stuck with me most: across all three epochs, raw token reduction hovered around the same `~78%`. What kept climbing steadily was **how many problems the model solved correctly inside the 5× reference budget** — going from just **`19.4%`** at the start to **`73.4%` → `76.8%` → `75.8%`** (a **+56.4-point jump**).
@@ -96,7 +96,7 @@ At that point, pure OPD clearly wasn’t going to beat `88.7%` on its own — wi
 9. **`exp9` + 25 steps of Epoch-3-style hard-question mix (`exp10`):** Unlike the first time we ran Epoch 3, the hard-question copy didn’t click here — `pass@4` edged up to `97.3%`, but `pass@1` slipped back to `86.7%`.
 
 ### The Plot Twist on the Full Test Set
-I sent `exp9` (`step 28` OPD + 0.5 ep GRPO) — published as [`MrFearless45/minicpm5-1b-opd2b-grpo`](https://huggingface.co/MrFearless45/minicpm5-1b-opd2b-grpo) — to the full **1,319 × 4 GSM8K test set**:
+I sent `exp9` (`step 28` OPD + 0.5 ep GRPO) — in [`MrFearless45/Short-CoT`](https://huggingface.co/MrFearless45/Short-CoT) under `minicpm5-1b-opd2b-grpo/` — to the full **1,319 × 4 GSM8K test set**:
 - **`pass@1`:** `80.8%` (still 1.4 pts behind Epoch 3’s `82.2%`, though **+10.1 pts** ahead of GLM-5.3 + GRPO’s `70.7%`)
 - **Mean tokens:** **`323`** (16% shorter than Epoch 3’s `384`, `0.6%` unfinished)
 - **`pass@4`:** **`93.1%`!**
@@ -123,7 +123,7 @@ My hunch is that this comes down to how GRPO works: unlike SFT, where the model 
 2. **Don’t let an RL-tuned small model blindly copy a bigger model’s text.** Off-policy SFT hurt every single time we ran it — whether the teacher was GLM-5.3 (`−24.1` pts) or same-family MiniCPM5-2B (`−12.8` pts and `−6.2` pts).
 3. **Pure RL sharpens; distillation widens.** GRPO still wins on single-try accuracy (`82.2%` vs. `80.8%`), while same-family **OPD + GRPO** widened what the model could solve across 4 tries (`92.2% → 93.1%`).
 
-All code, training configs, and full reports live in **[Short-CoT on GitHub](https://github.com/MrFearless45/Short-CoT)**, and all three models are on Hugging Face:
-- [`MrFearless45/minicpm5-1b-grpo-epoch3`](https://huggingface.co/MrFearless45/minicpm5-1b-grpo-epoch3) — Best `pass@1` (**82.2%** test, `384` tok)
-- [`MrFearless45/minicpm5-1b-opd2b-grpo`](https://huggingface.co/MrFearless45/minicpm5-1b-opd2b-grpo) — Best `pass@4` (**93.1%** test, `80.8%` `pass@1`, `323` tok)
-- [`MrFearless45/minicpm5-2b-grpo-step56`](https://huggingface.co/MrFearless45/minicpm5-2b-grpo-step56) — Concise 2B (**93.4%** val, `164` tok, `0.0%` unfinished)
+All code, training configs, and full reports live in **[Short-CoT on GitHub](https://github.com/ABHAY4545/Short-CoT)**, and all three checkpoints live together in one Hugging Face repo, **[`MrFearless45/Short-CoT`](https://huggingface.co/MrFearless45/Short-CoT)**:
+- `minicpm5-1b-grpo-epoch3/` — Best `pass@1` (**82.2%** test, `384` tok)
+- `minicpm5-1b-opd2b-grpo/` — Best `pass@4` (**93.1%** test, `80.8%` `pass@1`, `323` tok)
+- `minicpm5-2b-grpo-step56/` — Concise 2B (**93.4%** val, `164` tok, `0.0%` unfinished)
