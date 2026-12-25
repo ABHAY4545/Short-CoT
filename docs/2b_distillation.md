@@ -105,6 +105,5 @@ Measured `epoch3_step52_bf16` student NLL across 100 correct `val` traces per te
 | **`exp9_opd_grpo_s56` (2B OPD + 0.5 ep GRPO)** | 80.8% | **93.1% (+0.9!)** | **91 (−12!)** | **0.6%** | **323 (−16%)** | **183** | **76.1%** | **0.7** |
 
 ## 5. Saved Artifacts & Checkpoints
-- **Private HF (2B concise teacher, step 56):** `https://huggingface.co/MrFearless45/minicpm5-2b-grpo-step56`
-- **Private HF (1B best OPD+GRPO, bf16):** `https://huggingface.co/MrFearless45/minicpm5-1b-opd2b-grpo`
+- **Hugging Face (public, all 3 checkpoints):** `https://huggingface.co/MrFearless45/MiniCPM5-Short-CoT` (`minicpm5-2b-grpo-step56/`, `minicpm5-1b-opd2b-grpo/`, `minicpm5-1b-grpo-epoch3/`)
 - **Local eval JSONLs (all `val` + `test`):** `results/distill_2b_session/`

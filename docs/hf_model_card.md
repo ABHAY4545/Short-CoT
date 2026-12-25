@@ -19,10 +19,10 @@ library_name: transformers
 
 # Short-CoT
 
-All three checkpoints from the **Short-CoT** experiment live together in this repo, because they tell one connected story: cutting reasoning overthinking in small thinking models (**MiniCPM5-1B** & **MiniCPM5-2B** on GSM8K) using **GRPO** and **On-Policy Distillation (OPD)**.
+Checkpoints for **MiniCPM5-1B** and **MiniCPM5-2B** fine-tuned on GSM8K to reduce reasoning overthinking using **Dr. GRPO** and **On-Policy Distillation (OPD)**.
 
 - **Code & full reports:** [Short-CoT on GitHub](https://github.com/ABHAY4545/Short-CoT)
-- **Article:** *Wait, Let Me Think About That — Actually, Never Mind, I’m Good* *(link once live on Hugging Face Blog)*
+- **Article:** [Wait, Let Me Think About That — Actually, Never Mind, I’m Good](https://abhaykarpe.substack.com/p/wait-let-me-think-about-that-actually)
 
 ## Checkpoints in This Repo
 
@@ -65,7 +65,7 @@ Pass `subfolder=` to load any of the three checkpoints from this repo:
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
-repo_id = "MrFearless45/Short-CoT"
+repo_id = "MrFearless45/MiniCPM5-Short-CoT"
 subfolder = "minicpm5-1b-grpo-epoch3"  # or "minicpm5-1b-opd2b-grpo" / "minicpm5-2b-grpo-step56"
 
 tok = AutoTokenizer.from_pretrained(repo_id, subfolder=subfolder)
